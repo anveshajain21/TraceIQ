@@ -1,0 +1,12 @@
+# Core validation & configuration
+pydantic>=2.7,<3.0
+python-dotenv>=1.0,<2.0
+
+# HTTP inspection & local Ollama REST API
+requests>=2.31,<3.0
+
+# Automated validation & test suite
+pytest>=8.0,<9.0
+
+# Dashboard UI
+streamlit>=1.36,<2.0

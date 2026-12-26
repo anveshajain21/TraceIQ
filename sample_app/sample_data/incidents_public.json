@@ -1,0 +1,94 @@
+{
+  "incidents": [
+    {
+      "incident_id": "INC-001",
+      "title": "Order creation returns HTTP 500 on malformed quantity",
+      "description": "A customer integration reports receiving HTTP 500 Internal Server Error when submitting an order request to POST /api/orders with quantity=\"two\".",
+      "reproduction_steps": [
+        "Start the sample app: python -m sample_app.app",
+        "POST http://127.0.0.1:8000/api/orders with JSON {\"customer_id\": 1, \"product_id\": 1, \"quantity\": \"two\"}",
+        "Observe HTTP 500 response and inspect sample_app/sample_data/logs/sample_app.log."
+      ],
+      "expected_behavior": "API validates request payload types and returns HTTP 400 with a clear error message.",
+      "actual_behavior": "API returns HTTP 500 Internal Server Error with an unhandled exception in application logs.",
+      "validation_test": "tests/test_sample_app.py::test_incident_inc_001_reproduces"
+    },
+    {
+      "incident_id": "INC-002",
+      "title": "Admin audit logs endpoint rejects requests with HTTP 401",
+      "description": "An internal support script fails when querying GET /api/admin/audit-logs and receives HTTP 401 Unauthorized.",
+      "reproduction_steps": [
+        "Start the sample app: python -m sample_app.app",
+        "GET http://127.0.0.1:8000/api/admin/audit-logs with header Authorization: Bearer wrong-demo-token",
+        "Observe HTTP 401 response and warning entry in logs."
+      ],
+      "expected_behavior": "Authorized callers with valid bearer credentials receive HTTP 200 and audit summary.",
+      "actual_behavior": "Request is rejected with HTTP 401 UNAUTHORIZED.",
+      "validation_test": "tests/test_sample_app.py::test_incident_inc_002_reproduces"
+    },
+    {
+      "incident_id": "INC-003",
+      "title": "Order and customer writes fail with HTTP 409 conflict",
+      "description": "Submitting an order for customer_id=9999 or creating a customer with an existing email address fails with HTTP 409.",
+      "reproduction_steps": [
+        "Start the sample app: python -m sample_app.app",
+        "POST http://127.0.0.1:8000/api/orders with JSON {\"customer_id\": 9999, \"product_id\": 1, \"quantity\": 1}",
+        "Optionally POST http://127.0.0.1:8000/api/customers with duplicate email aarav.mehta@example.com."
+      ],
+      "expected_behavior": "Requests reference existing entities and unique emails, succeeding with HTTP 201.",
+      "actual_behavior": "Database rejects the writes and the API returns HTTP 409 SQL_CONSTRAINT_VIOLATION.",
+      "validation_test": "tests/test_sample_app.py::test_incident_inc_003_reproduces"
+    },
+    {
+      "incident_id": "INC-004",
+      "title": "Report sync API request times out for clients",
+      "description": "Support tooling calling GET /api/reports/slow-sync repeatedly hits the client request timeout of 5 seconds.",
+      "reproduction_steps": [
+        "Start the sample app: python -m sample_app.app",
+        "GET http://127.0.0.1:8000/api/reports/slow-sync?delay=6.0 with a 5-second timeout.",
+        "Observe ReadTimeout on the client side while server logs record long execution time."
+      ],
+      "expected_behavior": "Endpoint completes well within the 5-second client timeout.",
+      "actual_behavior": "Endpoint stalls beyond the client timeout window, causing ReadTimeout.",
+      "validation_test": "tests/test_sample_app.py::test_incident_inc_004_reproduces"
+    },
+    {
+      "incident_id": "INC-005",
+      "title": "Billing preview returns HTTP 503 Service Unavailable",
+      "description": "Calls to GET /api/billing/preview fail immediately with HTTP 503 even though the main service health check reports ok.",
+      "reproduction_steps": [
+        "Start the sample app: python -m sample_app.app",
+        "GET http://127.0.0.1:8000/api/billing/preview",
+        "Compare against GET http://127.0.0.1:8000/health and GET http://127.0.0.1:8000/api/config/safe."
+      ],
+      "expected_behavior": "Endpoint returns HTTP 200 with currency and tax preview details.",
+      "actual_behavior": "Endpoint returns HTTP 503 CONFIGURATION_ERROR.",
+      "validation_test": "tests/test_sample_app.py::test_incident_inc_005_reproduces"
+    },
+    {
+      "incident_id": "INC-006",
+      "title": "Order creation fails with database persistence error message",
+      "description": "A customer reports intermittent 'Database write failed: unable to persist order. Verify database service availability.' errors when calling POST /api/orders.",
+      "reproduction_steps": [
+        "Start the sample app: python -m sample_app.app",
+        "POST http://127.0.0.1:8000/api/orders with JSON {\"product_id\": 2, \"quantity\": 1}",
+        "Check GET /health, database records, and application logs for the failing request."
+      ],
+      "expected_behavior": "Order creation succeeds or rejects invalid client input cleanly with HTTP 400.",
+      "actual_behavior": "API returns HTTP 500 DB_PERSISTENCE_ERROR claiming a database write failure.",
+      "validation_test": "tests/test_sample_app.py::test_incident_inc_006_reproduces"
+    },
+    {
+      "incident_id": "INC-007",
+      "title": "Intermittent slowdown reported on dashboard summary view",
+      "description": "One user reported that a dashboard summary view felt slow earlier this week. No request ID, failing endpoint, HTTP status code, or reproduction steps were provided.",
+      "reproduction_steps": [
+        "Review existing logs in sample_app/sample_data/logs/sample_app.log.",
+        "Check GET http://127.0.0.1:8000/health and GET http://127.0.0.1:8000/api/config/safe."
+      ],
+      "expected_behavior": "Dashboard summary view responds consistently without noticeable delay.",
+      "actual_behavior": "Single unconfirmed user report; no reproducible failure observed locally.",
+      "validation_test": "tests/test_sample_app.py::test_incident_inc_007_reproduces"
+    }
+  ]
+}
