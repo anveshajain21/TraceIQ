@@ -379,3 +379,53 @@ def test_fallback_diagnosis_remains_inconclusive_without_support():
     assert diagnosis.finding_status == "INCONCLUSIVE"
     assert diagnosis.confidence_level == "NONE"
     assert diagnosis.fix_validated is False
+
+def test_planner_context_includes_self_correction_evidence():
+    investigator, _ = make_investigator([])
+
+    state = InvestigationState(
+        incident_id="TEST-M7",
+        incident_description="The application reports database failures.",
+        max_iterations=5,
+        hypotheses=[
+            Hypothesis(
+                hypothesis_id="H1",
+                title="Database connection failure",
+                rationale="The database may be unavailable.",
+                status="CONTRADICTED",
+                revision_note="Database health checks succeeded.",
+            ),
+            Hypothesis(
+                hypothesis_id="H2",
+                title="Configuration failure",
+                rationale="A runtime setting may be incorrect.",
+                status="REVISED",
+                revision_note="Investigate configuration instead.",
+            ),
+        ],
+        contradicting_evidence=[
+            ClassifiedEvidence(
+                evidence_id="E1",
+                source_type="sql",
+                source_ref="database.health_ping",
+                summary="Database health check returned ok=1.",
+                severity="INFO",
+                stance="CONTRADICTING",
+                related_hypothesis_id="H1",
+                note="Database is operational.",
+            )
+        ],
+    )
+
+    context = investigator._build_planner_context(state, set())
+    import json
+    payload = json.loads(context)
+
+    assert payload["hypotheses"][0]["status"] == "CONTRADICTED"
+    assert payload["hypotheses"][1]["status"] == "REVISED"
+    assert payload["active_hypotheses"][0]["hypothesis_id"] == "H2"
+
+    contradiction = payload["evidence_evaluation"]["contradicting"][0]
+    assert contradiction["evidence_id"] == "E1"
+    assert contradiction["related_hypothesis_id"] == "H1"
+    assert "health check" in contradiction["summary"]

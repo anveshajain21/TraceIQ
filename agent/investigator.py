@@ -172,16 +172,29 @@ class TraceIQInvestigator:
             "incident_description": state.incident_description,
             "incident_context": state.incident_context,
             "iteration": f"{state.iteration_count}/{state.max_iterations}",
+
             "hypotheses": [h.model_dump() for h in state.hypotheses],
-            "executed_actions": [
-                {
-                    "tool_name": a.tool_name,
-                    "arguments": a.arguments,
-                    "execution_status": a.execution_status,
-                    "summary": a.summary,
-                }
-                for a in state.investigation_actions
+            "active_hypotheses": [
+                h.model_dump()
+                for h in state.hypotheses
+                if h.status != "CONTRADICTED"
             ],
+
+            "evidence_evaluation": {
+                "supporting": [
+                    ev.model_dump() for ev in state.supporting_evidence
+                ],
+                "contradicting": [
+                    ev.model_dump() for ev in state.contradicting_evidence
+                ],
+                "neutral": [
+                    ev.model_dump() for ev in state.neutral_evidence
+                ],
+                "insufficient": [
+                    ev.model_dump() for ev in state.insufficient_evidence
+                ],
+            },
+
             "collected_evidence_summary": [
                 {
                     "evidence_id": ev.evidence_id,
@@ -192,9 +205,22 @@ class TraceIQInvestigator:
                 }
                 for ev in state.collected_evidence[-15:]
             ],
+
+            "executed_actions": [
+                {
+                    "tool_name": a.tool_name,
+                    "arguments": a.arguments,
+                    "execution_status": a.execution_status,
+                    "summary": a.summary,
+                }
+                for a in state.investigation_actions
+            ],
+
+            "unresolved_questions": state.unresolved_questions,
             "contradicted_count": len(state.contradicting_evidence),
             "executed_signatures_count": len(executed_keys),
         }
+
         return json.dumps(payload, indent=2)
 
     def investigate(

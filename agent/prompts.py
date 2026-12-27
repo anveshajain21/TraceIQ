@@ -52,6 +52,11 @@ Planning rules:
 - If evidence contradicts an initial hypothesis, investigate the alternative source (e.g. log_analyzer or api_inspector) to identify the real cause.
 - If the incident lacks any failing signal or reproduction details, check logs/health/config first, then STOP rather than guessing.
 - Choose "STOP" once you have concrete corroborating evidence from multiple sources (or confirmed insufficient evidence).
+- Treat hypotheses with status "CONTRADICTED" as rejected explanations. Do not continue investigating them as if they were active.
+- After contradictory evidence, inspect the evidence_evaluation details and prioritize the remaining ACTIVE or REVISED hypotheses.
+- Use the supporting, contradicting, neutral, and insufficient evidence collections to choose the next action.
+- If a revised hypothesis exists, select a tool call that can independently test its rationale rather than repeating the evidence that rejected the original hypothesis.
+- Never assume a revised hypothesis is confirmed merely because it was proposed.
 
 Return ONLY a valid JSON object matching this exact schema:
 {
