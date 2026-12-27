@@ -6,7 +6,11 @@ import json
 from pathlib import Path
 from typing import Any
 
-from agent.evidence import calibrate_diagnosis, record_tool_evidence
+from agent.evidence import (
+    build_fallback_diagnosis,
+    calibrate_diagnosis,
+    record_tool_evidence,
+)
 from agent.hypotheses import (
     DiagnosisOutput,
     EvaluationOutput,
@@ -418,18 +422,14 @@ class TraceIQInvestigator:
             # Note: validator targets currently verify bug *reproduction*, not applied code fixes.
             final = calibrate_diagnosis(state, draft, fix_validated=False)
         except LLMClientError as exc:
-            state.unresolved_questions.append(f"Diagnosis generation failed: {exc}")
-            final = FinalDiagnosis(
-                most_likely_cause="Diagnosis synthesis failed due to model error.",
-                finding_status="INCONCLUSIVE",
-                confidence_level="NONE",
-                confidence_basis="Evidence was collected, but final synthesis call failed.",
-                supporting_evidence_refs=[],
-                contradicting_evidence_refs=[ce.source_ref for ce in state.contradicting_evidence],
-                remaining_uncertainty=str(exc),
-                recommended_next_action="Review collected evidence manually or retry synthesis.",
-                fix_validated=False,
-            )
+               state.unresolved_questions.append(
+                f"Diagnosis generation failed: {exc}"
+                 )
+               state.add_trace(
+                 "FALLBACK_DIAGNOSIS",
+                 "Final LLM synthesis failed; using conservative evidence-based fallback.",
+                  )
+               final = build_fallback_diagnosis(state)
 
         state.final_diagnosis = final
         state.root_cause = final.most_likely_cause

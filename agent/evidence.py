@@ -174,3 +174,83 @@ def format_trace_markdown(state: InvestigationState) -> str:
             ]
         )
     return "\n".join(lines)
+def build_fallback_diagnosis(state: InvestigationState) -> FinalDiagnosis:
+    """Build a conservative diagnosis from already classified evidence.
+
+    This function makes no LLM calls and never upgrades a finding to CONFIRMED.
+    """
+    evidence_map = state.evidence_by_id()
+
+    supporting = [
+        evidence_map[item.evidence_id]
+        for item in state.supporting_evidence
+        if item.evidence_id in evidence_map
+    ]
+
+    contradicting = [
+        evidence_map[item.evidence_id]
+        for item in state.contradicting_evidence
+        if item.evidence_id in evidence_map
+    ]
+
+    supported_hypotheses = [
+        hypothesis
+        for hypothesis in state.hypotheses
+        if hypothesis.status == "SUPPORTED"
+    ]
+
+    failure_evidence = [
+        item for item in supporting
+        if item.severity in {"WARNING", "ERROR", "CRITICAL"}
+    ]
+
+    if not supported_hypotheses or not failure_evidence:
+        return FinalDiagnosis(
+            most_likely_cause=(
+                "Insufficient verified evidence to establish a root cause."
+            ),
+            finding_status="INCONCLUSIVE",
+            confidence_level="NONE",
+            confidence_basis=(
+                "Automatic fallback used because final LLM synthesis failed. "
+                "No supported hypothesis with verified failure evidence was available."
+            ),
+            supporting_evidence_refs=[item.source_ref for item in supporting],
+            contradicting_evidence_refs=[item.source_ref for item in contradicting],
+            remaining_uncertainty=(
+                "Final model synthesis failed; further investigation is required."
+            ),
+            recommended_next_action=(
+                "Review the collected evidence and investigate unresolved hypotheses."
+            ),
+            fix_validated=False,
+        )
+
+    selected = supported_hypotheses[0]
+
+    return FinalDiagnosis(
+        most_likely_cause=(
+            f"{selected.title}. Evidence-based rationale: {selected.rationale}"
+        ),
+        finding_status="LIKELY",
+        confidence_level="MEDIUM",
+        confidence_basis=(
+            "Conservative deterministic fallback: an existing hypothesis was "
+            "classified as SUPPORTED and is associated with verified "
+            "WARNING/ERROR/CRITICAL evidence. Final LLM synthesis was unavailable."
+        ),
+        supporting_evidence_refs=[item.source_ref for item in supporting],
+        contradicting_evidence_refs=[item.source_ref for item in contradicting],
+        remaining_uncertainty=(
+            "The diagnosis was generated without final LLM synthesis. "
+            "Independent corroboration and fix validation remain outstanding."
+        ),
+        recommended_fix=(
+            "Review the supported hypothesis and its cited evidence before "
+            "implementing a corrective change."
+        ),
+        recommended_next_action=(
+            "Validate the suspected cause using a controlled reproduction test."
+        ),
+        fix_validated=False,
+    )
