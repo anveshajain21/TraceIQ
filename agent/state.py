@@ -26,8 +26,9 @@ class Hypothesis(BaseModel):
     title: str = Field(..., min_length=1)
     rationale: str = Field(..., min_length=1)
     status: HypothesisStatus = "ACTIVE"
-    supporting_evidence_ids: list[str] = Field(default_factory=list)
-    contradicting_evidence_ids: list[str] = Field(default_factory=list)
+    supporting_evidence: list[ClassifiedEvidence] = Field(default_factory=list)
+    contradicting_evidence: list[ClassifiedEvidence] = Field(default_factory=list)
+    neutral_evidence: list[ClassifiedEvidence] = Field(default_factory=list)
     revision_note: str | None = None
     created_at_step: int = 0
 
@@ -97,6 +98,7 @@ class InvestigationState(BaseModel):
     supporting_evidence: list[ClassifiedEvidence] = Field(default_factory=list)
     contradicting_evidence: list[ClassifiedEvidence] = Field(default_factory=list)
     neutral_evidence: list[ClassifiedEvidence] = Field(default_factory=list)
+    insufficient_evidence: list[ClassifiedEvidence] = Field(default_factory=list)
     unresolved_questions: list[str] = Field(default_factory=list)
     root_cause: str | None = None
     confidence: ConfidenceLevel = "NONE"

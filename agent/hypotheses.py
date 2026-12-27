@@ -70,25 +70,49 @@ class DiagnosisOutput(BaseModel):
     recommended_next_action: str = ""
 
 
+
 def apply_evidence_evaluation(
     state: InvestigationState,
     evaluation: EvaluationOutput,
     new_evidence_ids: set[str],
     step_number: int,
 ) -> list[str]:
-    """Update state with validated classifications, contradictions, and revised hypotheses.
-
-    Strictly ignores any evidence_id not present in state.collected_evidence to prevent
-    hallucinated citations. Returns a list of newly contradicted hypothesis IDs.
-    """
+    """Apply validated evidence classifications and hypothesis updates."""
     evidence_map = state.evidence_by_id()
     hyp_map = {h.hypothesis_id: h for h in state.hypotheses}
     contradicted_now: list[str] = []
 
+    # Prevent evidence from being classified more than once.
+    classified_ids = {
+        item.evidence_id
+        for collection in (
+            state.supporting_evidence,
+            state.contradicting_evidence,
+            state.neutral_evidence,
+            state.insufficient_evidence,
+        )
+        for item in collection
+    }
+
+    processed_ids: set[str] = set()
+
     for item in evaluation.classifications:
-        if item.evidence_id not in evidence_map or item.evidence_id not in new_evidence_ids:
+        evidence_id = item.evidence_id
+
+        if evidence_id not in evidence_map:
             continue
-        ev = evidence_map[item.evidence_id]
+        if evidence_id not in new_evidence_ids:
+            continue
+        if evidence_id in classified_ids or evidence_id in processed_ids:
+            continue
+
+        processed_ids.add(evidence_id)
+        ev = evidence_map[evidence_id]
+
+        related_id = item.related_hypothesis_id
+        if related_id not in hyp_map:
+            related_id = None
+
         classified = ClassifiedEvidence(
             evidence_id=ev.evidence_id,
             source_type=ev.source_type,
@@ -96,47 +120,78 @@ def apply_evidence_evaluation(
             summary=ev.summary,
             severity=ev.severity,
             stance=item.stance,
-            related_hypothesis_id=(
-                item.related_hypothesis_id if item.related_hypothesis_id in hyp_map else None
-            ),
+            related_hypothesis_id=related_id,
             note=item.note,
         )
+
         if item.stance == "SUPPORTING":
             state.supporting_evidence.append(classified)
-            if classified.related_hypothesis_id:
-                target = hyp_map[classified.related_hypothesis_id]
-                if ev.evidence_id not in target.supporting_evidence_ids:
-                    target.supporting_evidence_ids.append(ev.evidence_id)
+
+            if related_id:
+                target = hyp_map[related_id]
+                if not any(
+                    e.evidence_id == evidence_id
+                    for e in target.supporting_evidence
+                ):
+                    target.supporting_evidence.append(classified)
+
         elif item.stance == "CONTRADICTING":
             state.contradicting_evidence.append(classified)
-            if classified.related_hypothesis_id:
-                target = hyp_map[classified.related_hypothesis_id]
-                if ev.evidence_id not in target.contradicting_evidence_ids:
-                    target.contradicting_evidence_ids.append(ev.evidence_id)
-        else:
+
+            if related_id:
+                target = hyp_map[related_id]
+                if not any(
+                    e.evidence_id == evidence_id
+                    for e in target.contradicting_evidence
+                ):
+                    target.contradicting_evidence.append(classified)
+
+        elif item.stance == "NEUTRAL":
             state.neutral_evidence.append(classified)
+
+        elif item.stance == "INSUFFICIENT":
+            state.insufficient_evidence.append(classified)
+
+    # Apply no more than one update per hypothesis.
+    updated_hypotheses: set[str] = set()
 
     for update in evaluation.hypothesis_updates:
         target = hyp_map.get(update.hypothesis_id)
-        if target is None:
+
+        if target is None or target.hypothesis_id in updated_hypotheses:
             continue
-        previous_status: HypothesisStatus = target.status
+
+        updated_hypotheses.add(target.hypothesis_id)
+
+        if update.status == "SUPPORTED" and not target.supporting_evidence:
+            continue
+
+        if update.status == "CONTRADICTED" and not target.contradicting_evidence:
+            continue
+
+        previous_status = target.status
         target.status = update.status
+
         if update.revision_note:
             target.revision_note = update.revision_note
+
         if update.status == "CONTRADICTED" and previous_status != "CONTRADICTED":
             contradicted_now.append(target.hypothesis_id)
 
+    # Add revised hypotheses with collision-safe IDs.
+    existing_ids = set(hyp_map)
+
     for revised in evaluation.revised_hypotheses:
-        if revised.hypothesis_id in hyp_map:
-            # Never overwrite an already contradicted hypothesis; assign a fresh ID.
-            existing = hyp_map[revised.hypothesis_id]
-            if existing.status == "CONTRADICTED":
-                fresh_id = f"H{len(state.hypotheses) + 1}"
-            else:
-                continue
-        else:
-            fresh_id = revised.hypothesis_id
+        if revised.hypothesis_id in existing_ids:
+            continue
+
+        number = len(state.hypotheses) + 1
+        fresh_id = f"H{number}"
+
+        while fresh_id in existing_ids:
+            number += 1
+            fresh_id = f"H{number}"
+
         new_hyp = Hypothesis(
             hypothesis_id=fresh_id,
             title=revised.title,
@@ -145,15 +200,19 @@ def apply_evidence_evaluation(
             revision_note="Proposed after evaluating new evidence.",
             created_at_step=step_number,
         )
+
         state.hypotheses.append(new_hyp)
         hyp_map[fresh_id] = new_hyp
+        existing_ids.add(fresh_id)
 
-    if evaluation.unresolved_questions:
-        existing_q = set(state.unresolved_questions)
-        for q in evaluation.unresolved_questions:
-            cleaned = q.strip()
-            if cleaned and cleaned not in existing_q:
-                state.unresolved_questions.append(cleaned)
-                existing_q.add(cleaned)
+    # Deduplicate unresolved questions.
+    existing_questions = set(state.unresolved_questions)
+
+    for question in evaluation.unresolved_questions:
+        cleaned = question.strip()
+
+        if cleaned and cleaned not in existing_questions:
+            state.unresolved_questions.append(cleaned)
+            existing_questions.add(cleaned)
 
     return contradicted_now
