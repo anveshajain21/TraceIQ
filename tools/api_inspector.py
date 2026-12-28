@@ -277,9 +277,12 @@ def inspect_api(
                 source_ref=source_ref,
                 summary=f"HTTP {response.status_code} in {elapsed_ms} ms.",
                 excerpt={
-                    "status_code": response.status_code,
-                    "duration_ms": elapsed_ms,
-                    "response_body": parsed_body,
+               "method": resolved_method,
+               "path": resolved_path,
+               "status_code": response.status_code,
+               "duration_ms": elapsed_ms,
+               "request_body": safe_req_payload,
+               "response_body": parsed_body,
                 },
                 severity=severity,  # type: ignore[arg-type]
             )

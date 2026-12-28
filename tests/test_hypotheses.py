@@ -8,7 +8,7 @@ from agent.hypotheses import (
 )
 from agent.state import Hypothesis, InvestigationState
 from tools.base import EvidenceItem
-
+from agent.evidence import build_fallback_evidence_evaluation
 
 def make_state():
     return InvestigationState(
@@ -250,3 +250,31 @@ def test_duplicate_unresolved_questions_are_removed():
         "Is the database available?",
         "Check the database connection.",
     ]
+def test_fallback_supports_hypothesis_with_direct_keyword_overlap():
+    state = make_state()
+    evidence = state.collected_evidence[0]
+
+    evaluation = build_fallback_evidence_evaluation(
+        state,
+        [evidence],
+    )
+
+    assert len(evaluation.classifications) == 1
+    assert evaluation.classifications[0].stance == "SUPPORTING"
+    assert evaluation.classifications[0].related_hypothesis_id == "H1"
+    assert evaluation.hypothesis_updates[0].status == "SUPPORTED"
+
+
+def test_fallback_marks_unmatched_evidence_as_insufficient():
+    state = make_state()
+    evidence = state.collected_evidence[1]
+
+    evaluation = build_fallback_evidence_evaluation(
+        state,
+        [evidence],
+    )
+
+    assert len(evaluation.classifications) == 1
+    assert evaluation.classifications[0].stance == "INSUFFICIENT"
+    assert evaluation.classifications[0].related_hypothesis_id is None
+    assert evaluation.hypothesis_updates == []

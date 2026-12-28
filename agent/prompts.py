@@ -27,44 +27,73 @@ Return ONLY a valid JSON object matching this exact schema:
   ]
 }"""
 
-NEXT_ACTION_PROMPT = """You are TraceIQ's investigation planner. Choose the single most informative NEXT step using ONLY the approved tools below, or choose "STOP" if you have gathered enough evidence (both confirming and checking for contradictions) or cannot make further progress.
 
-Approved tools and exact allowed arguments:
-1. "log_analyzer"
-   - Arguments: {"incident_id": "INC-001" (optional), "severities": ["ERROR", "WARNING"] (optional), "keyword": "text" (optional)}
-   - Use to inspect real application logs, stack traces, request payloads, and error events.
-2. "sql_inspector"
-   - Arguments: {"query_name": one of ["health_ping", "list_tables", "table_schema", "table_counts", "foreign_key_check", "recent_orders", "customer_by_id", "product_by_id", "orders_with_missing_refs", "duplicate_customer_emails", "inactive_customers_with_orders"], "params": {} (optional, e.g. {"table_name": "orders"} or {"customer_id": 9999})}
-   - Use to verify whether SQLite is actually operational, inspect schema constraints, and check records.
-3. "api_inspector"
-   - Arguments: {"endpoint_key": one of ["health", "safe_config", "customers", "customer_detail", "products", "orders", "admin_audit_logs", "slow_sync", "billing_preview", "create_order", "create_customer"], "path_params": {} (optional), "query_params": {} (optional, only {"delay": 6.0} for slow_sync), "json_body": {} (optional for POST create_order/create_customer), "headers": {} (optional, e.g. {"Authorization": "Bearer wrong-demo-token"})}
-   - Use to check live service health, reproduce HTTP failures, or verify API payload/config responses.
-4. "config_inspector"
-   - Arguments: {"scope": "sample_app" or "traceiq" or "all"}
-   - Use to inspect safe configuration fields for missing or inconsistent settings.
-5. "validator"
-   - Arguments: {"target": one of ["inc_001", "inc_002", "inc_003", "inc_004", "inc_005", "inc_006", "inc_007", "db_constraints", "foundation"]}
-   - Use sparingly only to run predefined reproduction tests after gathering diagnostic evidence.
 
-Planning rules:
-- NEVER repeat an already-executed tool call listed in executed_actions.
-- If a hypothesis suspects database failure, verify with sql_inspector (e.g. health_ping or table_counts) or api_inspector (health).
-- If evidence contradicts an initial hypothesis, investigate the alternative source (e.g. log_analyzer or api_inspector) to identify the real cause.
-- If the incident lacks any failing signal or reproduction details, check logs/health/config first, then STOP rather than guessing.
-- Choose "STOP" once you have concrete corroborating evidence from multiple sources (or confirmed insufficient evidence).
-- Treat hypotheses with status "CONTRADICTED" as rejected explanations. Do not continue investigating them as if they were active.
-- After contradictory evidence, inspect the evidence_evaluation details and prioritize the remaining ACTIVE or REVISED hypotheses.
-- Use the supporting, contradicting, neutral, and insufficient evidence collections to choose the next action.
-- If a revised hypothesis exists, select a tool call that can independently test its rationale rather than repeating the evidence that rejected the original hypothesis.
-- Never assume a revised hypothesis is confirmed merely because it was proposed.
+NEXT_ACTION_PROMPT = """You are TraceIQ's investigation planner.
 
-Return ONLY a valid JSON object matching this exact schema:
+Choose exactly ONE useful, unexecuted diagnostic action, or STOP
+when no useful action remains.
+
+APPROVED TOOLS:
+
+1. log_analyzer
+   Arguments: incident_id, severities, keyword.
+   Use for application errors, stack traces and request failures.
+   For an incident-specific investigation, use the current incident_id.
+
+2. api_inspector
+   Arguments: endpoint_key, method, path, path_params,
+              query_params, json_body, headers.
+   Allowed endpoint_key values:
+   health, safe_config, customers, customer_detail, products,
+   orders, admin_audit_logs, slow_sync, billing_preview,
+   create_order, create_customer.
+
+   IMPORTANT:
+   - Use create_order with method POST to investigate order creation.
+   - Include the suspected request payload in json_body.
+   - Do NOT use orders for a create-order operation.
+   - orders is for inspecting existing orders.
+
+3. sql_inspector
+   Arguments: query_name, params.
+   Use for database health, schema and integrity problems.
+
+4. config_inspector
+   Arguments: scope = sample_app, traceiq or all.
+   Use for configuration problems.
+
+5. validator
+   Arguments: target = inc_001, inc_002, inc_003, inc_004,
+              inc_005, inc_006, inc_007, db_constraints or foundation.
+   Use only after collecting diagnostic evidence.
+
+INVESTIGATION RULES:
+
+- Never repeat an action listed in executed_actions.
+- Inspect application logs when investigating reported HTTP failures.
+- Match the API operation to the incident description.
+- For order creation failures, use create_order, not orders.
+- Use POST for create_order and provide the relevant JSON payload.
+- Select actions that directly test active hypotheses.
+- Treat CONTRADICTED hypotheses as rejected.
+- Consider SUPPORTING, CONTRADICTING, NEUTRAL and INSUFFICIENT evidence.
+- After contradictory evidence, investigate remaining ACTIVE or REVISED hypotheses.
+- Do not repeat a diagnostic action just because its result was inconclusive.
+- If an action was already executed, choose a different useful action.
+- Do not choose STOP while useful, unexecuted diagnostic actions remain.
+- Never invent tools, arguments, observations or evidence.
+- Do not use ground-truth labels or assume a root cause.
+
+Return ONLY a JSON object matching this schema:
 {
   "decision": "CALL_TOOL" or "STOP",
-  "tool_name": "log_analyzer" | "sql_inspector" | "api_inspector" | "config_inspector" | "validator" | null,
+  "tool_name": "log_analyzer" or "api_inspector" or "sql_inspector" or "config_inspector" or "validator" or null,
   "arguments": {},
-  "reason": "one concise sentence explaining why this action tests the current hypothesis"
+  "reason": "One concise sentence."
 }"""
+
+
 
 EVALUATE_EVIDENCE_PROMPT = """You are TraceIQ's evidence evaluator. Classify the NEW evidence items against the current hypotheses using ONLY the observable tool outputs provided.
 

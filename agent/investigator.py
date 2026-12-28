@@ -8,6 +8,7 @@ from typing import Any
 
 from agent.evidence import (
     build_fallback_diagnosis,
+    build_fallback_evidence_evaluation,
     calibrate_diagnosis,
     record_tool_evidence,
 )
@@ -53,7 +54,104 @@ ALLOWED_TOOL_NAMES = {
 def _canonical_action_key(tool_name: str, arguments: dict[str, Any]) -> str:
     return f"{tool_name}:{json.dumps(arguments, sort_keys=True, default=str)}"
 
+def _build_fallback_plan(
+    state: InvestigationState,
+    executed_keys: set[str],
+) -> NextActionOutput:
+    """Choose a safe diagnostic action without relying on the LLM."""
 
+    candidates: list[tuple[str, dict[str, Any]]] = []
+
+    # Logs are the first diagnostic source for every incident.
+    candidates.append((
+        "log_analyzer",
+        {"incident_id": state.incident_id},
+    ))
+
+    context = state.incident_context or {}
+    steps = context.get("reproduction_steps", [])
+
+    if isinstance(steps, list):
+        for step in steps:
+            if not isinstance(step, str):
+                continue
+
+            upper_step = step.upper()
+
+            # Extract an explicitly documented POST request payload.
+            if "POST " in upper_step and "/API/ORDERS" in upper_step:
+                start = step.find("{")
+                end = step.rfind("}")
+
+                if start >= 0 and end > start:
+                    try:
+                        payload = json.loads(step[start:end + 1])
+
+                        if isinstance(payload, dict):
+                            candidates.append((
+                                "api_inspector",
+                                {
+                                    "endpoint_key": "create_order",
+                                    "json_body": payload,
+                                },
+                            ))
+                    except json.JSONDecodeError:
+                        pass
+
+            # Map documented GET requests to approved API endpoints.
+            endpoint_map = {
+                "/api/admin/audit-logs": "admin_audit_logs",
+                "/api/reports/slow-sync": "slow_sync",
+                "/api/billing/preview": "billing_preview",
+                "/api/config/safe": "safe_config",
+                "/health": "health",
+            }
+
+            if upper_step.startswith("GET "):
+                for path, endpoint_key in endpoint_map.items():
+                    if path.upper() in upper_step:
+                        candidates.append((
+                            "api_inspector",
+                            {"endpoint_key": endpoint_key},
+                        ))
+                        break
+
+    # Additional diagnostic options based on reported symptoms.
+    description = state.incident_description.lower()
+
+    if any(term in description for term in (
+        "database", "constraint", "foreign key",
+        "customer_id", "persistence", "duplicate",
+    )):
+        candidates.append((
+            "sql_inspector",
+            {"query_name": "foreign_key_check"},
+        ))
+
+    if any(term in description for term in (
+        "configuration", "billing", "webhook",
+    )):
+        candidates.append((
+            "config_inspector",
+            {"scope": "sample_app"},
+        ))
+
+    for tool_name, arguments in candidates:
+        action_key = _canonical_action_key(tool_name, arguments)
+
+        if action_key not in executed_keys:
+            return NextActionOutput(
+                decision="CALL_TOOL",
+                tool_name=tool_name,
+                arguments=arguments,
+                reason="Deterministic fallback selected an unexecuted diagnostic action.",
+            )
+
+    return NextActionOutput(
+        decision="STOP",
+        tool_name=None,
+        reason="No additional unexecuted fallback diagnostic actions remain.",
+    )
 class TraceIQInvestigator:
     """Bounded, evidence-based technical incident investigation state machine."""
 
@@ -257,6 +355,7 @@ class TraceIQInvestigator:
                 system_prompt=INTAKE_AND_HYPOTHESES_PROMPT,
                 user_prompt=intake_input,
                 response_model=IntakeOutput,
+                num_predict=256,
             )
         except LLMClientError as exc:
             state.investigation_status = "FAILED"
@@ -296,22 +395,48 @@ class TraceIQInvestigator:
 
         executed_keys: set[str] = set()
         duplicate_attempts = 0
+        planner_fallback_mode = False
 
         # Stage D–I: Bounded plan -> execute -> collect -> evaluate -> self-correct loop
         while state.iteration_count < state.max_iterations:
             state.iteration_count += 1
             step = state.iteration_count
 
-            try:
-                plan = self.llm.generate_structured(
-                    system_prompt=NEXT_ACTION_PROMPT,
-                    user_prompt=self._build_planner_context(state, executed_keys),
-                    response_model=NextActionOutput,
+            if not planner_fallback_mode:
+                try:
+                    plan = self.llm.generate_structured(
+                        system_prompt=NEXT_ACTION_PROMPT,
+                        user_prompt=self._build_planner_context(
+                            state, executed_keys
+                        ),
+                        response_model=NextActionOutput,
+                        num_predict=128,
+                    )
+
+                except LLMClientError as exc:
+                    planner_fallback_mode = True
+
+                    state.unresolved_questions.append(
+                        f"LLM planner unavailable at step {step}; "
+                        "deterministic fallback planning activated."
+                    )
+
+                    state.add_trace(
+                        "FALLBACK_PLANNER",
+                        f"LLM planner failed: {exc}. "
+                        "Switching to deterministic planning.",
+                    )
+
+                    plan = _build_fallback_plan(state, executed_keys)
+
+            else:
+                plan = _build_fallback_plan(state, executed_keys)
+
+                state.add_trace(
+                    "FALLBACK_PLANNER",
+                    f"Deterministic planner selected "
+                    f"{plan.tool_name or 'STOP'}.",
                 )
-            except LLMClientError as exc:
-                state.unresolved_questions.append(f"Planner error at step {step}: {exc}")
-                state.add_trace("ERROR", f"Planning failed at step {step}: {exc}")
-                break
 
             if plan.decision == "STOP" or not plan.tool_name:
                 state.add_trace(
@@ -388,6 +513,7 @@ class TraceIQInvestigator:
                     system_prompt=EVALUATE_EVIDENCE_PROMPT,
                     user_prompt=json.dumps(eval_payload, indent=2),
                     response_model=EvaluationOutput,
+                    num_predict=256,
                 )
                 contradicted = apply_evidence_evaluation(state, evaluation, new_ev_ids, step)
                 state.add_trace(
@@ -406,9 +532,38 @@ class TraceIQInvestigator:
                     )
             except LLMClientError as exc:
                 state.unresolved_questions.append(
-                    f"Evidence evaluation failed at step {step}: {exc}"
+                    f"LLM evidence evaluation unavailable at step {step}: {exc}"
                 )
-                state.add_trace("ERROR", f"Evidence evaluation failed at step {step}: {exc}")
+
+                fallback_evaluation = build_fallback_evidence_evaluation(
+                    state,
+                    new_ev_items,
+                )
+
+                contradicted = apply_evidence_evaluation(
+                    state,
+                    fallback_evaluation,
+                    new_ev_ids,
+                    step,
+                )
+
+                state.add_trace(
+                    "FALLBACK_EVIDENCE_EVALUATION",
+                    fallback_evaluation.summary,
+                    {
+                        "classified_count": len(
+                            fallback_evaluation.classifications
+                        ),
+                        "supporting_count": sum(
+                            item.stance == "SUPPORTING"
+                            for item in fallback_evaluation.classifications
+                        ),
+                        "insufficient_count": sum(
+                            item.stance == "INSUFFICIENT"
+                            for item in fallback_evaluation.classifications
+                        ),
+                    },
+                )
 
         # Stage J: Final diagnosis strictly calibrated against collected evidence
         if not state.collected_evidence:
@@ -444,6 +599,7 @@ class TraceIQInvestigator:
                 system_prompt=FINAL_DIAGNOSIS_PROMPT,
                 user_prompt=json.dumps(diagnosis_payload, indent=2),
                 response_model=DiagnosisOutput,
+                num_predict=192,
             )
             # Note: validator targets currently verify bug *reproduction*, not applied code fixes.
             final = calibrate_diagnosis(state, draft, fix_validated=False)

@@ -228,15 +228,18 @@ def analyze_logs(
                         f"{record.get('message')}"
                     ),
                     excerpt={
-                        "timestamp": ts_raw,
-                        "level": level,
-                        "event": record.get("event"),
-                        "error_type": record.get("error_type"),
-                        "status_code": record.get("status_code"),
-                        "details": safe_details,
-                        "traceback_excerpt": (
-                            str(tb_text).splitlines()[-1] if tb_text else None
-                        ),
+                       "timestamp": ts_raw,
+                       "level": level,
+                       "event": record.get("event"),
+                       "method": record.get("method"),
+                       "path": record.get("path"),
+                       "error_type": record.get("error_type"),
+                       "status_code": record.get("status_code"),
+                       "message": record.get("message"),
+                       "details": safe_details,
+                       "traceback_excerpt": (
+                       str(tb_text).splitlines()[-1] if tb_text else None
+                      ),
                     },
                     severity=_normalize_severity(level),
                 )

@@ -79,6 +79,7 @@ class OllamaClient:
         system_prompt: str,
         user_prompt: str,
         response_model: type[T],
+        num_predict: int = 256,
     ) -> T:
         """Request JSON from Ollama, validate via Pydantic, and retry boundedly on schema error."""
         messages: list[dict[str, str]] = [
@@ -92,7 +93,10 @@ class OllamaClient:
                 "model": self.model,
                 "stream": False,
                 "format": "json",
-                "options": {"temperature": 0.0},
+                "options": {
+                    "temperature": 0.0,
+                    "num_predict": num_predict,
+                },
                 "messages": messages,
             }
             try:

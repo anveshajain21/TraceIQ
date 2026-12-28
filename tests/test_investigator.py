@@ -429,3 +429,129 @@ def test_planner_context_includes_self_correction_evidence():
     assert contradiction["evidence_id"] == "E1"
     assert contradiction["related_hypothesis_id"] == "H1"
     assert "health check" in contradiction["summary"]
+
+def test_deterministic_planner_fallback_after_llm_timeout(monkeypatch):
+    investigator, client = make_investigator(
+        [
+            make_intake(),
+            LLMClientError("Planner timed out."),
+            EvaluationOutput(
+                classifications=[
+                    EvidenceClassificationDraft(
+                        evidence_id="S1-E1",
+                        stance="SUPPORTING",
+                        related_hypothesis_id="H1",
+                        note="The log contains relevant failure evidence.",
+                    )
+                ],
+                hypothesis_updates=[
+                    HypothesisUpdateDraft(
+                        hypothesis_id="H1",
+                        status="SUPPORTED",
+                    )
+                ],
+                summary="Evidence supports the hypothesis.",
+            ),
+            make_diagnosis(),
+        ]
+    )
+
+    monkeypatch.setattr(
+        investigator,
+        "_execute_tool",
+        lambda tool_name, arguments: make_tool_result(),
+    )
+
+    state = investigator.investigate(
+        incident_id="TEST-FALLBACK-PLANNER",
+        incident_description="Order creation returns HTTP 500 due to malformed quantity.",
+        incident_context={
+            "title": "Malformed quantity causes HTTP 500",
+            "reproduction_steps": [
+                "POST /api/orders with quantity='two'"
+            ],
+        },
+    )
+
+    assert len(state.investigation_actions) == 1
+    assert state.investigation_actions[0].tool_name == "log_analyzer"
+    assert any(
+        event.stage == "FALLBACK_PLANNER"
+        for event in state.investigation_trace
+    )
+    assert any(
+        "deterministic fallback planning activated" in question
+        for question in state.unresolved_questions
+    )
+    assert len(client.calls) == 4
+
+def test_fallback_confirms_correlated_api_and_log_evidence():
+    api_evidence = EvidenceItem(
+        evidence_id="API-1",
+        source_type="api",
+        source_ref="POST /api/orders",
+        summary="HTTP 500",
+        severity="ERROR",
+        excerpt={
+            "method": "POST",
+            "path": "/api/orders",
+            "status_code": 500,
+            "request_body": {"quantity": "two"},
+        },
+    )
+
+    log_evidence = EvidenceItem(
+        evidence_id="LOG-1",
+        source_type="log",
+        source_ref="sample_app.log:line-20",
+        summary="Unhandled ValueError: invalid literal for int() with base 10: 'two'",
+        severity="ERROR",
+        excerpt={
+            "method": "POST",
+            "path": "/api/orders",
+            "status_code": 500,
+            "error_type": "ValueError",
+            "message": "Unhandled ValueError: invalid literal for int() with base 10: 'two'",
+        },
+    )
+
+    state = InvestigationState(
+        incident_id="TEST-INC-001",
+        incident_description="Malformed quantity causes HTTP 500.",
+        hypotheses=[
+            Hypothesis(
+                hypothesis_id="H1",
+                title="Missing quantity validation",
+                rationale="A non-numeric quantity reaches integer conversion.",
+                status="SUPPORTED",
+            )
+        ],
+        collected_evidence=[api_evidence, log_evidence],
+        supporting_evidence=[
+            ClassifiedEvidence(
+                evidence_id="API-1",
+                source_type="api",
+                source_ref=api_evidence.source_ref,
+                summary=api_evidence.summary,
+                severity="ERROR",
+                stance="SUPPORTING",
+                related_hypothesis_id="H1",
+            ),
+            ClassifiedEvidence(
+                evidence_id="LOG-1",
+                source_type="log",
+                source_ref=log_evidence.source_ref,
+                summary=log_evidence.summary,
+                severity="ERROR",
+                stance="SUPPORTING",
+                related_hypothesis_id="H1",
+            ),
+        ],
+    )
+
+    diagnosis = build_fallback_diagnosis(state)
+
+    assert diagnosis.finding_status == "CONFIRMED"
+    assert diagnosis.confidence_level == "HIGH"
+    assert diagnosis.fix_validated is False
+    assert "ValueError" in diagnosis.most_likely_cause
